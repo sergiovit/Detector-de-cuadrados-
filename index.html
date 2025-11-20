@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Detector de Cuadrados</title>
+    <style>
+        body {
+            font-family: sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            background-color: #f0f0f0;
+            margin: 0;
+            padding: 20px;
+        }
+        h2 { color: #333; }
+        #container {
+            position: relative;
+            width: 100%;
+            max-width: 640px;
+            margin-bottom: 20px;
+        }
+        /* El video está oculto, procesamos sobre el canvas */
+        video { display: none; }
+        canvas {
+            width: 100%;
+            background-color: #000;
+            border-radius: 8px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        }
+        .controls {
+            display: flex;
+            gap: 20px;
+            width: 100%;
+            max-width: 640px;
+            justify-content: space-between;
+            align-items: center;
+            background: white;
+            padding: 15px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        button {
+            padding: 12px 24px;
+            font-size: 16px;
+            background-color: #007BFF;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+        }
+        button:disabled { background-color: #ccc; }
+        .stat-box {
+            text-align: center;
+        }
+        .stat-value {
+            font-size: 24px;
+            font-weight: bold;
+            color: #333;
+        }
+        .stat-label { font-size: 12px; color: #666; }
+        #status { margin-bottom: 10px; color: #d9534f; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <h2>Detector de Cuadrados</h2>
+    <div id="status">Cargando OpenCV... (Espere)</div>
+
+    <div id="container">
+        <video id="videoInput" playsinline></video>
+        <canvas id="canvasOutput"></canvas>
+    </div>
+
+    <div class="controls">
+        <div class="stat-box">
+            <div id="timer" class="stat-value">30</div>
+            <div class="stat-label">Segundos</div>
+        </div>
+        <button id="startBtn" disabled>Iniciar</button>
+        <div class="stat-box">
+            <div id="counter" class="stat-value">0</div>
+            <div class="stat-label">Cuadrados</div>
+        </div>
+    </div>
+
+    <script async src="https://docs.opencv.org/4.8.0/opencv.js" onload="onOpenCvReady();" type="text/javascript"></script>
+
+    <script type="text/javascript">
+        let video = document.getElementById('videoInput');
+        let canvas = document.getElementById('canvasOutput');
+        let ctx = canvas.getContext('2d');
+        let startBtn = document.getElementById('startBtn');
+        let timerDisplay = document.getElementById('timer');
+        let counterDisplay = document.getElementById('counter');
+        let statusDisplay = document.getElementById('status');
+
+        let streaming = false;
+        let stream = null;
+        let totalSquares = 0;
+        let timeLeft = 30;
+        let timerInterval = null;
+        
+        // Variables de OpenCV
+        let src, dst, gray, cap, contours, hierarchy, approx;
+
+        function onOpenCvReady() {
+            statusDisplay.innerHTML = "Sistema listo. Pulsa Iniciar.";
+            statusDisplay.style.color = "green";
+            startBtn.disabled = false;
+        }
+
+        startBtn.addEventListener('click', () => {
+            if (streaming) return;
+            startCamera();
+        });
+
+        async function startCamera() {
+            try {
+                // Intentar usar la cámara trasera (environment)
+                stream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { facingMode: 'environment', width: { ideal: 640 }, height: { ideal: 480 } }, 
+                    audio: false 
+                });
+                video.srcObject = stream;
+                video.play();
+                
+                // Resetear valores
+                totalSquares = 0;
+                timeLeft = 30;
+                counterDisplay.innerText = "0";
+                timerDisplay.innerText = "30";
+                startBtn.disabled = true;
+                startBtn.innerText = "Detectando...";
+
+                // Esperar a que el video cargue dimensiones
+                video.onloadedmetadata = () => {
+                    video.width = video.videoWidth;
+                    video.height = video.videoHeight;
+                    canvas.width = video.videoWidth;
+                    canvas.height = video.videoHeight;
+                    
+                    // Iniciar OpenCV
+                    src = new cv.Mat(video.height, video.width, cv.CV_8UC4);
+                    dst = new cv.Mat(video.height, video.width, cv.CV_8UC4);
+                    gray = new cv.Mat();
+                    cap = new cv.VideoCapture(video);
+                    contours = new cv.MatVector();
+                    hierarchy = new cv.Mat();
+                    approx = new cv.Mat();
+
+                    streaming = true;
+                    requestAnimationFrame(processVideo);
+                    startTimer();
+                };
+            } catch (err) {
+                console.error("Error al acceder a la cámara: ", err);
+                statusDisplay.innerText = "Error: No se pudo acceder a la cámara. Asegúrate de usar HTTPS.";
+            }
+        }
+
+        function startTimer() {
+            timerInterval = setInterval(() => {
+                timeLeft--;
+                timerDisplay.innerText = timeLeft;
+                if (timeLeft <= 0) {
+                    stopDetection();
+                }
+            }, 1000);
+        }
+
+        function stopDetection() {
+            streaming = false;
+            clearInterval(timerInterval);
+            
+            // Detener cámara
+            video.pause();
+            video.srcObject = null;
+            if(stream) stream.getTracks().forEach(track => track.stop());
+
+            // Limpiar memoria de OpenCV
+            try {
+                src.delete(); dst.delete(); gray.delete(); 
+                contours.delete(); hierarchy.delete(); approx.delete();
+            } catch(e) {}
+
+            startBtn.disabled = false;
+            startBtn.innerText = "Reiniciar";
+            statusDisplay.innerText = `¡Tiempo agotado! Total detectados: ${totalSquares}`;
+        }
+
+        function processVideo() {
+            if (!streaming) return;
+
+            try {
+                cap.read(src);
+
+                // 1. Convertir a escala de grises
+                cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+
+                // 2. Umbralización (Threshold) para encontrar formas claras
+                //    Usamos Canny o Threshold. Threshold es más rápido para formas sólidas.
+                cv.threshold(gray, gray, 100, 255, cv.THRESH_BINARY);
+
+                // 3. Encontrar contornos
+                cv.findContours(gray, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
+
+                for (let i = 0; i < contours.size(); ++i) {
+                    let cnt = contours.get(i);
+                    
+                    // 4. Aproximación poligonal
+                    let peri = cv.arcLength(cnt, true);
+                    cv.approxPolyDP(cnt, approx, 0.04 * peri, true);
+
+                    // 5. Lógica: Si tiene 4 vértices y es convexo y tiene área suficiente
+                    if (approx.rows === 4) {
+                        let area = cv.contourArea(cnt);
+                        if (area > 1000) { // Filtro de tamaño para ignorar ruido
+                            if (cv.isContourConvex(approx)) {
+                                // Es un cuadrado/rectángulo
+                                
+                                // Dibujar contorno en verde
+                                let color = new cv.Scalar(0, 255, 0, 255);
+                                cv.drawContours(src, contours, i, color, 3, cv.LINE_8, hierarchy, 0);
+                                
+                                totalSquares++; // Sumar al contador
+                            }
+                        }
+                    }
+                }
+
+                counterDisplay.innerText = totalSquares;
+
+                // Mostrar resultado en el canvas
+                cv.imshow('canvasOutput', src);
+
+                // Siguiente frame
+                requestAnimationFrame(processVideo);
+
+            } catch (err) {
+                console.error(err);
+            }
+        }
+    </script>
+</body>
+</html>
